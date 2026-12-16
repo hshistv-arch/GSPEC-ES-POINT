@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>クッションシステム｜バンクの狙い所</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background:#0f1612; color:#e8efe9; font-family: system-ui, -apple-system, "Hiragino Sans", "Yu Gothic UI", sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 12px; display:flex; flex-direction:column; gap:10px; }
+  h1 { font-size: 18px; }
+  .row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  .label { font-size:12px; color:#9fb3a5; min-width:5em; }
+  button { font:inherit; font-size:14px; color:inherit; background:#1d2a22; border:1px solid #33473a; border-radius:8px; padding:8px 12px; cursor:pointer; }
+  button[aria-pressed="true"] { background:#e8b23a; border-color:#e8b23a; color:#1b1404; font-weight:700; }
+  svg { width:100%; max-height:74vh; touch-action:none; user-select:none; display:block; }
+  svg text { pointer-events:none; }
+  .ball, .pocket { cursor:pointer; }
+  #answer { background:#1d2a22; border:1px solid #33473a; border-radius:10px; padding:12px; }
+  #answer strong { font-size:19px; color:#ffd36b; display:block; margin:2px 0 6px; line-height:1.5; }
+  #answer p { font-size:13px; color:#b9c9be; line-height:1.6; }
+  #list { display:flex; flex-direction:column; gap:6px; }
+  #list button { text-align:left; }
+  input[type=range] { flex:1; min-width:140px; accent-color:#e8b23a; }
+  .note { font-size:12px; color:#8da294; line-height:1.7; }
+</style>
+</head>
+<body>
+<main>
+  <h1>🎱 クッションシステム</h1>
+
+  <div class="row" id="modes">
+    <span class="label">打ち方</span>
+    <button data-mode="kick">空クッション（手玉→クッション→的玉）</button>
+    <button data-mode="bank">バンク（的玉→クッション→ポケット）</button>
+  </div>
+  <div class="row" id="counts">
+    <span class="label">クッション数</span>
+    <button data-n="0">自動</button>
+    <button data-n="1">1</button>
+    <button data-n="2">2</button>
+    <button data-n="3">3</button>
+  </div>
+
+  <svg id="table" role="img" aria-label="ビリヤードテーブル。玉をドラッグして配置します"></svg>
+  <p class="note">白＝手玉、黄＝的玉。ドラッグで配置します。<span id="pocketHint">ポケットをタップすると、狙うポケットを固定できます（もう一度タップで自動）。</span></p>
+
+  <div id="answer" aria-live="polite"></div>
+  <div id="list"></div>
+
+  <div class="row">
+    <span class="label">反射の補正</span>
+    <input type="range" id="rebound" min="0.6" max="1.4" step="0.02" value="1" aria-label="反射の補正">
+    <output id="reboundOut"></output>
+  </div>
+  <p class="note">
+    1.00は「入射角＝反射角」（ミラーシステム）です。実際の台で、玉が計算より<b>開いて（寝て）</b>返るなら値を下げ、<b>立って</b>返るなら上げてください。<br>
+    ひねり（サイドスピン）なし、中くらいの強さで撞く前提です。台のクロス・ゴム・撞く強さで実際の角度は変わります。
+  </p>
+</main>
+
+<script>
+"use strict";
+// 単位はcm。9フィート台のプレー面、玉は直径5.72cm。
+const W = 254, H = 127, R = 2.86;
+const DIAMOND = W / 8;              // ＝ H / 4
+const MIN_X = R, MAX_X = W - R, MIN_Y = R, MAX_Y = H - R;  // 玉の中心が動ける範囲
+const CORNER_GAP = 7, SIDE_GAP = 6.5;  // ポケット口とみなす幅
+const POCKETS = [
+  {x:1.5, y:1.5}, {x:W/2, y:-1}, {x:W-1.5, y:1.5},
+  {x:1.5, y:H-1.5}, {x:W/2, y:H+1}, {x:W-1.5, y:H-1.5},
+];
+// axis: クッションに垂直な軸 / at: 反射する線
+const RAILS = {
+  T:{axis:"y", at:MIN_Y}, B:{axis:"y", at:MAX_Y},
+  L:{axis:"x", at:MIN_X}, Rt:{axis:"x", at:MAX_X},
+};
+
+const sub = (a,b) => ({x:a.x-b.x, y:a.y-b.y});
+const len = v => Math.hypot(v.x, v.y);
+const unit = v => { const l = len(v) || 1; return {x:v.x/l, y:v.y/l}; };
+const dot = (a,b) => a.x*b.x + a.y*b.y;
+
+function segDist(p, a, b) {
+  const d = sub(b,a), l2 = dot(d,d);
+  const t = l2 ? Math.max(0, Math.min(1, dot(sub(p,a), d) / l2)) : 0;
+  return Math.hypot(p.x - a.x - d.x*t, p.y - a.y - d.y*t);
+}
+
+// 目標点をクッションの向こう側へ映す。k = 反射の補正（1で鏡像）
+function mirror(p, rail, k) {
+  const q = {x:p.x, y:p.y};
+  q[rail.axis] = rail.at - (p[rail.axis] - rail.at) / k;
+  return q;
+}
+
+function inPocketMouth(p, key) {
+  if (key === "T" || key === "B")
+    return p.x < CORNER_GAP || p.x > W-CORNER_GAP || Math.abs(p.x - W/2) < SIDE_GAP;
+  return p.y < CORNER_GAP || p.y > H-CORNER_GAP;
+}
+
+// start から seq の順にクッションに入れて target へ向かう経路。無理なら null
+function solvePath(start, target, seq, k) {
+  const images = new Array(seq.length + 1);
+  images[seq.length] = target;
+  for (let i = seq.length - 1; i >= 0; i--) images[i] = mirror(images[i+1], RAILS[seq[i]], k);
+
+  const pts = [start];
+  let from = start, minAngle = 90;
+  for (let i = 0; i < seq.length; i++) {
+    const key = seq[i], rail = RAILS[key], a = rail.axis, o = a === "x" ? "y" : "x";
+    const to = images[i];
+    const dA = to[a] - from[a];
+    const towards = (key === "T" || key === "L") ? dA < -1e-9 : dA > 1e-9;
+    if (!towards) return null;
+    const t = (rail.at - from[a]) / dA;
+    if (t < -1e-9 || t > 1 + 1e-9) return null;
+    const hit = {x:0, y:0};
+    hit[a] = rail.at;
+    hit[o] = from[o] + (to[o] - from[o]) * t;
+    const lo = o === "x" ? MIN_X : MIN_Y, hi = o === "x" ? MAX_X : MAX_Y;
+    if (hit[o] < lo || hit[o] > hi || inPocketMouth(hit, key)) return null;
+    const d = unit(sub(hit, from));
+    const angle = Math.asin(Math.min(1, Math.abs(d[a]))) * 180 / Math.PI; // クッション面との角度
+    minAngle = Math.min(minAngle, angle);
+    pts.push(hit);
+    from = hit;
+  }
+  pts.push(target);
+  return {pts, minAngle};
+}
+
+const pathLength = pts => pts.slice(1).reduce((s,p,i) => s + len(sub(p, pts[i])), 0);
+
+function sequences(n) {
+  let list = [[]];
+  for (let i = 0; i < n; i++)
+    list = list.flatMap(s => Object.keys(RAILS).filter(k => k !== s[s.length-1]).map(k => [...s, k]));
+  return list;
+}
+
+// 空クッション：手玉 → クッション → 的玉
+function solveKick(cue, obj, counts, k) {
+  const out = [];
+  for (const n of counts) for (const seq of sequences(n)) {
+    const path = solvePath(cue, obj, seq, k);
+    if (!path) continue;
+    const {pts} = path;
+    let early = false;
+    for (let i = 0; i < pts.length - 2; i++)
+      if (segDist(obj, pts[i], pts[i+1]) < 2*R) early = true;   // クッション前に的玉へ当たる
+    if (early) continue;
+    // 最後の区間は的玉に触れた所で止める
+    const last = pts[pts.length-2], d = unit(sub(obj, last));
+    if (len(sub(obj, last)) <= 2*R) continue;
+    const contact = {x:obj.x - d.x*2*R, y:obj.y - d.y*2*R};
+    const cuePath = [...pts.slice(0,-1), contact];
+    const length = pathLength(cuePath);
+    out.push({
+      seq, cuePath, contact, length, minAngle:path.minAngle,
+      score: n*100 + length*0.2 + Math.max(0, 30 - path.minAngle)*3,
+    });
+  }
+  return out.sort((a,b) => a.score - b.score);
+}
+
+// バンク：的玉 → クッション → ポケット（手玉はゴーストボールの位置へ）
+function solveBank(cue, obj, counts, k, pocketIndex) {
+  const out = [];
+  const pockets = pocketIndex == null ? [0,1,2,3,4,5] : [pocketIndex];
+  for (const n of counts) for (const seq of sequences(n)) for (const pi of pockets) {
+    const pocket = POCKETS[pi];
+    const path = solvePath(obj, pocket, seq, k);
+    if (!path) continue;
+    const {pts} = path;
+    const last = pts[pts.length-2], inDir = unit(sub(pocket, last));
+    // 途中で別のポケットに落ちないこと、サイドは浅い角度では入らない
+    if ((pi === 1 || pi === 4) && Math.abs(inDir.y) < 0.6) continue;
+    // 最後の区間が、ポケット口以外でクッションに触れないこと
+    let blockedByRail = false;
+    for (const [key, rail] of Object.entries(RAILS)) {
+      const a = rail.axis, o = a === "x" ? "y" : "x";
+      if ((last[a] - rail.at) * (pocket[a] - rail.at) >= -1e-9) continue;
+      const t = (rail.at - last[a]) / (pocket[a] - last[a]);
+      const p = {x:0, y:0};
+      p[a] = rail.at; p[o] = last[o] + (pocket[o] - last[o]) * t;
+      if (p[o] >= 0 && p[o] <= (o === "x" ? W : H) && !inPocketMouth(p, key)) blockedByRail = true;
+    }
+    if (blockedByRail) continue;
+
+    const dir = unit(sub(pts[1], obj));
+    const ghost = {x:obj.x - dir.x*2*R, y:obj.y - dir.y*2*R};
+    if (ghost.x < MIN_X-0.3 || ghost.x > MAX_X+0.3 || ghost.y < MIN_Y-0.3 || ghost.y > MAX_Y+0.3) continue;
+    const approach = sub(ghost, cue);
+    const cos = dot(unit(approach), dir);
+    const cut = Math.acos(Math.max(-1, Math.min(1, cos))) * 180 / Math.PI;
+    if (len(approach) < 0.5 || cut > 70) continue;           // 切れない厚み
+    // 的玉が戻ってきて手玉の元の位置に当たる経路は除く
+    let kiss = false;
+    for (let i = 1; i < pts.length - 1; i++)
+      if (segDist(cue, pts[i], pts[i+1]) < 2*R) kiss = true;
+    if (kiss) continue;
+
+    const length = pathLength(pts);
+    out.push({
+      seq, pocket:pi, objPath:pts, cuePath:[cue, ghost], contact:ghost, cut, length, minAngle:path.minAngle,
+      score: n*100 + length*0.2 + cut*1.5 + len(approach)*0.1 + Math.max(0, 30 - path.minAngle)*3,
+    });
+  }
+  return out.sort((a,b) => a.score - b.score);
+}
+
+// ───── 画面 ─────
+const svg = document.getElementById("table");
+const state = {
+  mode:"kick", n:0, cue:{x:64, y:88}, obj:{x:190, y:72}, pocket:null, sel:0, k:1,
+};
+let portrait = false, layer = null;
+
+const M = 17; // 木枠の幅
+function setupView() {
+  portrait = window.innerWidth < 620;
+  const w = W + M*2, h = H + M*2;
+  svg.setAttribute("viewBox", portrait ? `0 0 ${h} ${w}` : `0 0 ${w} ${h}`);
+}
+// 画面上の向きでの座標（文字を回転させないため）
+const view = p => portrait ? {x:M + H - p.y, y:M + p.x} : {x:M + p.x, y:M + p.y};
+
+function toTable(ev) {
+  const pt = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(svg.getScreenCTM().inverse());
+  return portrait ? {x:pt.y - M, y:H - (pt.x - M)} : {x:pt.x - M, y:pt.y - M};
+}
+
+const NAMES = () => portrait
+  ? {T:"右の長クッション", B:"左の長クッション", L:"上の短クッション", Rt:"下の短クッション"}
+  : {T:"上の長クッション", B:"下の長クッション", L:"左の短クッション", Rt:"右の短クッション"};
+
+// クッション上の位置をポイント（ダイヤモンド）で表す
+function diamondText(key, p) {
+  const alongX = key === "T" || key === "B";
+  const v = (alongX ? p.x : p.y) / DIAMOND;
+  const max = alongX ? 8 : 4;
+  let from;
+  if (alongX) from = portrait ? ["上","下"] : ["左","右"];
+  else from = portrait ? ["右","左"] : ["上","下"];
+  const near = v <= max/2;
+  return `${from[near ? 0 : 1]}の角から ${(near ? v : max - v).toFixed(1)} ポイント`;
+}
+
+// 玉の中心の反射点 → クッションに玉が触れる点
+function cushionPoint(key, p) {
+  return {T:{x:p.x, y:0}, B:{x:p.x, y:H}, L:{x:0, y:p.y}, Rt:{x:W, y:p.y}}[key];
+}
+
+const line = (pts, attrs) =>
+  `<polyline fill="none" points="${pts.map(p => { const v = view(p); return `${v.x},${v.y}`; }).join(" ")}" ${attrs}/>`;
+const circle = (p, r, attrs) => { const v = view(p); return `<circle cx="${v.x}" cy="${v.y}" r="${r}" ${attrs}/>`; };
+const text = (p, s, attrs) => { const v = view(p); return `<text x="${v.x}" y="${v.y}" text-anchor="middle" dominant-baseline="central" ${attrs}>${s}</text>`; };
+function rect(x, y, w, h, attrs) {
+  const a = view({x, y}), b = view({x:x+w, y:y+h});
+  return `<rect x="${Math.min(a.x,b.x)}" y="${Math.min(a.y,b.y)}" width="${Math.abs(b.x-a.x)}" height="${Math.abs(b.y-a.y)}" ${attrs}/>`;
+}
+
+function tableMarkup() {
+  let s = rect(-M, -M, W+M*2, H+M*2, `rx="9" fill="#4a2c1a"`)
+        + rect(-5, -5, W+10, H+10, `fill="#0d6b45"`)
+        + rect(0, 0, W, H, `fill="#138a58"`);
+  const num = `font-size="5" fill="#d9c7a8"`;
+  for (let i = 0; i <= 8; i++) for (const y of [-8, H+8]) {
+    if (i % 4) s += circle({x:i*DIAMOND, y}, 1.2, `fill="#f3e9d2"`);
+    if (i > 0 && i < 8 && i !== 4) s += text({x:i*DIAMOND, y: y < 0 ? -13 : H+13}, Math.min(i, 8-i), num);  // 近い角から数える
+  }
+  for (let i = 1; i < 4; i++) for (const x of [-8, W+8]) {
+    s += circle({x, y:i*DIAMOND}, 1.2, `fill="#f3e9d2"`);
+    s += text({x: x < 0 ? -13 : W+13, y:i*DIAMOND}, Math.min(i, 4-i), num);
+  }
+  POCKETS.forEach((p, i) => {
+    const on = state.mode === "bank" && state.pocket === i;
+    s += circle(p, 6.2, `class="pocket" data-pocket="${i}" fill="#07100b" stroke="${on ? "#ffd36b" : "none"}" stroke-width="2"`);
+  });
+  return s;
+}
+
+let solutions = [];
+function solve() {
+  const counts = state.n ? [state.n] : [1,2,3];
+  solutions = state.mode === "kick"
+    ? solveKick(state.cue, state.obj, counts, state.k)
+    : solveBank(state.cue, state.obj, counts, state.k, state.pocket);
+  if (state.sel >= solutions.length) state.sel = 0;
+}
+
+function summary(s) {
+  const names = NAMES();
+  return s.seq.map(k => names[k].replace("クッション","")).join(" → ");
+}
+
+function render() {
+  solve();
+  const sol = solutions[state.sel];
+  let s = tableMarkup();
+  if (sol) {
+    s += line(sol.cuePath, `stroke="#fff" stroke-width="1.1" stroke-dasharray="${state.mode === "bank" ? "3 2" : "none"}"`);
+    if (sol.objPath) s += line(sol.objPath, `stroke="#ffd36b" stroke-width="1.1"`);
+    s += circle(sol.contact, R, `fill="none" stroke="#fff" stroke-width=".6" stroke-dasharray="1.5 1"`);
+    const hits = (state.mode === "kick" ? sol.cuePath : sol.objPath).slice(1, 1 + sol.seq.length);
+    hits.forEach((h, i) => {
+      const c = cushionPoint(sol.seq[i], h);
+      s += circle(c, i ? 3 : 4, `fill="#ff5a47" stroke="#fff" stroke-width=".8"`);
+      s += text(c, i + 1, `font-size="4.6" font-weight="700" fill="#fff"`);
+    });
+  }
+  s += circle(state.obj, R, `fill="#f4c020" stroke="#000" stroke-width=".3"`);
+  s += circle(state.cue, R, `fill="#fff" stroke="#000" stroke-width=".3"`);
+  // 指でつかみやすい当たり判定
+  s += circle(state.obj, 9, `class="ball" data-ball="obj" fill="transparent"`);
+  s += circle(state.cue, 9, `class="ball" data-ball="cue" fill="transparent"`);
+  svg.innerHTML = s;
+  renderAnswer(sol);
+}
+
+function renderAnswer(sol) {
+  const box = document.getElementById("answer");
+  const list = document.getElementById("list");
+  if (!sol) {
+    box.innerHTML = `<strong>このコースはありません</strong><p>クッション数を変えるか、玉の位置を${state.mode === "bank" ? "変えてください（ポケットを固定している場合は解除も）。" : "変えてください。"}</p>`;
+    list.innerHTML = "";
+    return;
+  }
+  const names = NAMES();
+  const hits = (state.mode === "kick" ? sol.cuePath : sol.objPath).slice(1, 1 + sol.seq.length);
+  const steps = hits.map((h, i) => {
+    const key = sol.seq[i];
+    return `${"①②③"[i]} ${names[key]}：${diamondText(key, cushionPoint(key, h))}`;
+  });
+  let info = `赤い丸がクッションに当たる位置です。走行距離 約${Math.round(sol.length)}cm。`;
+  if (state.mode === "bank") {
+    const thick = sol.cut < 10 ? "ほぼ真っすぐ" : sol.cut < 30 ? "厚め" : sol.cut < 50 ? "半分くらい" : "薄め";
+    info += `<br>手玉は点線の丸（ゴーストボール）の位置を狙います。厚み：${thick}（カット角 ${Math.round(sol.cut)}°）`;
+  }
+  if (sol.minAngle < 20) info += `<br>⚠ クッションへの角度が浅く、ずれやすいコースです。`;
+  box.innerHTML = `<p>${state.sel === 0 ? "おすすめの狙い所" : `候補${state.sel+1}`}</p><strong>${steps.join("<br>")}</strong><p>${info}</p>`;
+
+  list.innerHTML = solutions.slice(0, 5).map((c, i) =>
+    `<button data-sel="${i}" aria-pressed="${i === state.sel}">${i === 0 ? "★ " : ""}${c.seq.length}クッション：${summary(c)}</button>`
+  ).join("");
+}
+
+function syncButtons() {
+  document.querySelectorAll("#modes button").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === state.mode));
+  document.querySelectorAll("#counts button").forEach(b => b.setAttribute("aria-pressed", +b.dataset.n === state.n));
+  document.getElementById("pocketHint").hidden = state.mode !== "bank";
+  document.getElementById("reboundOut").textContent = state.k.toFixed(2);
+}
+
+document.addEventListener("click", ev => {
+  const b = ev.target.closest("button");
+  if (!b) return;
+  if (b.dataset.mode) { state.mode = b.dataset.mode; state.sel = 0; }
+  else if (b.dataset.n) { state.n = +b.dataset.n; state.sel = 0; }
+  else if (b.dataset.sel) state.sel = +b.dataset.sel;
+  syncButtons(); render();
+});
+
+document.getElementById("rebound").addEventListener("input", ev => {
+  state.k = +ev.target.value; state.sel = 0; syncButtons(); render();
+});
+
+let drag = null;
+svg.addEventListener("pointerdown", ev => {
+  const ball = ev.target.dataset.ball, pocket = ev.target.dataset.pocket;
+  if (ball) {
+    drag = ball;
+    svg.setPointerCapture(ev.pointerId);
+  } else if (pocket != null && state.mode === "bank") {
+    state.pocket = state.pocket === +pocket ? null : +pocket;
+    state.sel = 0; render();
+  }
+});
+svg.addEventListener("pointermove", ev => {
+  if (!drag) return;
+  const p = toTable(ev);
+  p.x = Math.max(MIN_X, Math.min(MAX_X, p.x));
+  p.y = Math.max(MIN_Y, Math.min(MAX_Y, p.y));
+  const other = state[drag === "cue" ? "obj" : "cue"];
+  if (len(sub(p, other)) < 2*R) return;  // 玉は重ならない
+  state[drag] = p; state.sel = 0; render();
+});
+for (const t of ["pointerup","pointercancel"]) svg.addEventListener(t, () => drag = null);
+
+window.addEventListener("resize", () => { setupView(); render(); });
+setupView(); syncButtons(); render();
+</script>
+</body>
+</html>

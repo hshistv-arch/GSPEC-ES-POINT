@@ -89,6 +89,7 @@
 
   .mt-hist-thumb.mt-zoomable, .mt-photo-preview { cursor: zoom-in; }
   .mt-hint { margin-top: 6px; font-size: 24px; color: var(--win-green); line-height: 1.4; }
+  .mt-rules-red { color: #D42027; font-weight: 700; }
   .mt-suggest { position: absolute; left: 0; right: 0; top: 100%; z-index: 60; background: #fff; border: 1.5px solid var(--brass); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.25); max-height: 420px; overflow-y: auto; margin-top: 2px; }
   .mt-suggest-item { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 14px; font-size: 30px; border-bottom: 1px solid var(--line); cursor: pointer; color: var(--ink); }
   .mt-suggest-item:last-child { border-bottom: none; }
@@ -210,6 +211,13 @@
             <select id="matchResult"></select>
           </div>
         </div>
+
+        <label class="mt-label">着用ドレスコード</label>
+        <select id="dressCode" style="margin-bottom:14px;">
+          <option value="polo">G-SpeCポロシャツ</option>
+          <option value="patch">ワッペン（獲得ポイント50%）</option>
+          <option value="dressA">ドレスAコード</option>
+        </select>
 
         <div class="mt-row">
           <div>
@@ -347,6 +355,18 @@
 (function() {
   const DEFAULT_RANKS = ['SSG', 'SG', 'G1', 'G2', 'G3'];
   const DEFAULT_RESULTS = ['予選敗退', 'ベスト64', 'ベスト32', 'ベスト16', 'ベスト8', 'ベスト4', '準優勝', '優勝'];
+  // Share of the points granted for what was worn (rules ※7)
+  const DRESS_CODES = {
+    polo: { label: 'G-SpeCポロシャツ', factor: 1 },
+    patch: { label: 'ワッペン', factor: 0.5 },
+    dressA: { label: 'ドレスAコード', factor: 1 }
+  };
+  function dressOf(code) {
+    return DRESS_CODES[code] || DRESS_CODES.polo;
+  }
+  function calcPoints(fee, percent, code) {
+    return Math.round(fee * percent / 100 * dressOf(code).factor);
+  }
   const DEFAULT_MATRIX = {
     '予選敗退': { SSG: 10, SG: 10, G1: 10, G2: 10, G3: 10 },
     'ベスト64': { SSG: 100, SG: 50, G1: 20, G2: 10, G3: 10 },
@@ -380,6 +400,8 @@ G3クラス：アマチュアの試合 64人以上　／　主な大会：その
 ※4)年間Total 100,000Pを上限とし、到達した時点でポイントサポートを終了する。（翌年の1/1にリセットとなります）
 ※5)ポイントサポートはG-SPeCチップにて付与を行う。
 ※6)100,000Pの上限に達しない場合は翌年度にキャリーオーバーで持ち越しとする。
+※7)基本G-SpeCポロシャツの着用で獲得ポイントの贈呈を100%といたします。 G-SpeC ワッペンのみの着用は獲得ポイントの贈呈を50％といたします。
+            ただし、オープン戦などのスポンサード表示負荷の試合については獲得ポイントの贈呈を100%とする。（ドレスAコードの試合のみ）
 
 ■ポイント申請時の記載例（大会終了後グループチャットに申請ください）
 ・氏名（フルネーム）：
@@ -474,12 +496,16 @@ G3クラス：アマチュアの試合 64人以上　／　主な大会：その
   function updatePointsPreview() {
     const fee = Number($('entryFee').value) || 0;
     const pct = currentPercent();
-    const pts = Math.round(fee * pct / 100);
-    $('pointsPreview').value = pts.toLocaleString() + ' pt （還元率 ' + pct + '%）';
+    const code = $('dressCode').value;
+    const dress = dressOf(code);
+    const pts = calcPoints(fee, pct, code);
+    $('pointsPreview').value = pts.toLocaleString() + ' pt （還元率 ' + pct + '%'
+      + (dress.factor < 1 ? '・' + dress.label + dress.factor * 100 + '%' : '') + '）';
   }
 
   ['entryFee'].forEach(id => $(id).addEventListener('input', updatePointsPreview));
   $('matchDate').addEventListener('change', updatePointsPreview);
+  $('dressCode').addEventListener('change', updatePointsPreview);
 
   // ---------- Photo lightbox ----------
   // Size the overlay to the part of the page the person is actually looking at,
@@ -694,6 +720,7 @@ G3クラス：アマチュアの試合 64人以上　／　主な大会：その
     $('matchRank').value = entry.rankName;
     $('matchResult').value = entry.resultName;
     $('entryFee').value = entry.entryFee;
+    $('dressCode').value = entry.dressCode || 'polo';
     $('matchNote').value = entry.note || '';
 
     photoDataUrl = entry.photo || null;
@@ -725,6 +752,7 @@ G3クラス：アマチュアの試合 64人以上　／　主な大会：その
     editingSettled = false;
     $('playerName').value = '';
     $('matchName').value = '';
+    $('dressCode').value = 'polo';
     resetRankAuto();
     $('entryFee').value = '';
     $('matchNote').value = '';
@@ -842,7 +870,8 @@ G3クラス：アマチュアの試合 64人以上　／　主な大会：その
     if (!rankName || !resultName) { alert('試合ランクと結果を選択してください。'); return; }
 
     const pct = currentPercent();
-    const points = Math.round(entryFee * pct / 100);
+    const dressCode = $('dressCode').value;
+    const points = calcPoints(entryFee, pct, dressCode);
     const isEditing = !!editingEntryId;
 
     const btn = $('submitMatch');
@@ -854,6 +883,7 @@ G3クラス：アマチュアの試合 64人以上　／　主な大会：その
       playerName, matchName, matchDate,
       rankName, resultName,
       entryFee, percent: pct, points,
+      dressCode,
       note,
       photo: photoDataUrl,
       createdAt: isEditing ? editingCreatedAt : Date.now(),
@@ -898,6 +928,7 @@ G3クラス：アマチュアの試合 64人以上　／　主な大会：その
 
     $('playerName').value = '';
     $('matchName').value = '';
+    $('dressCode').value = 'polo';
     resetRankAuto();
     $('entryFee').value = '';
     $('matchNote').value = '';
@@ -1004,7 +1035,9 @@ G3クラス：アマチュアの試合 64人以上　／　主な大会：その
   }
 
   function renderRules() {
-    $('rulesDisplay').textContent = config.rulesText;
+    // ※7 (dress code) is shown in red: from "※7)" up to the next blank line or next ※ / ■ item
+    $('rulesDisplay').innerHTML = escapeHtml(config.rulesText)
+      .replace(/※7[)）][\s\S]*?(?=\r?\n[ \t　]*\r?\n|\r?\n[※■]|$)/, m => '<span class="mt-rules-red">' + m + '</span>');
   }
 
   $('saveRulesBtn').addEventListener('click', async () => {
@@ -1326,16 +1359,16 @@ G3クラス：アマチュアの試合 64人以上　／　主な大会：その
       const unsettledPts = list.filter(e => !e.settled).reduce((s, e) => s + (Number(e.points) || 0), 0);
       yearSummary.push([y + '年', n, totalPts, unsettledPts]);
 
-      const resultRows = [['試合日', '選手名', '試合名', 'ランク', '結果', 'エントリーフィー(円)', '還元率(%)', '獲得ポイント', '精算状況', 'メモ']]
+      const resultRows = [['試合日', '選手名', '試合名', 'ランク', '結果', 'エントリーフィー(円)', '還元率(%)', '獲得ポイント', '精算状況', '着用ドレスコード', 'メモ']]
         .concat(list.map(e => [
           e.matchDate || '', e.playerName, e.matchName, e.rankName, e.resultName,
           Number(e.entryFee) || 0, Number(e.percent) || 0, Number(e.points) || 0,
-          e.settled ? '精算済' : '未精算', e.note || ''
+          e.settled ? '精算済' : '未精算', e.dressCode ? dressOf(e.dressCode).label : '', e.note || ''
         ]));
       resultRows.push(['合計', '', '', '', '', total(totalFee, 'SUM(F2:F' + (n + 1) + ')'), '', total(totalPts, 'SUM(H2:H' + (n + 1) + ')'), '', '']);
       resultRows.push(['うち未精算', '', '', '', '', '', '', total(unsettledPts, 'SUMIF(I2:I' + (n + 1) + ',"未精算",H2:H' + (n + 1) + ')'), '', '']);
       const wsResults = XLSX.utils.aoa_to_sheet(resultRows);
-      wsResults['!cols'] = [{ wch: 12 }, { wch: 14 }, { wch: 28 }, { wch: 8 }, { wch: 12 }, { wch: 18 }, { wch: 10 }, { wch: 12 }, { wch: 10 }, { wch: 30 }];
+      wsResults['!cols'] = [{ wch: 12 }, { wch: 14 }, { wch: 28 }, { wch: 8 }, { wch: 12 }, { wch: 18 }, { wch: 10 }, { wch: 12 }, { wch: 10 }, { wch: 18 }, { wch: 30 }];
       XLSX.utils.book_append_sheet(wb, wsResults, y + '年 試合結果');
 
       const unsettled = {};
@@ -1395,7 +1428,7 @@ G3クラス：アマチュアの試合 64人以上　／　主な大会：その
         ${e.photo ? `<img class="mt-hist-thumb mt-zoomable" src="${e.photo}">` : `<div class="mt-hist-thumb"></div>`}
         <div class="mt-hist-main">
           <div class="mt-hist-title">${escapeHtml(e.playerName)} ・ ${escapeHtml(e.matchName)}</div>
-          <div class="mt-hist-tags">${e.matchDate || ''} ・ ${escapeHtml(e.rankName)} ・ ${escapeHtml(e.resultName)} ・ 還元率${e.percent}% ・ フィー${Number(e.entryFee).toLocaleString()}円</div>
+          <div class="mt-hist-tags">${e.matchDate || ''} ・ ${escapeHtml(e.rankName)} ・ ${escapeHtml(e.resultName)} ・ 還元率${e.percent}% ・ フィー${Number(e.entryFee).toLocaleString()}円${e.dressCode ? ' ・ ' + escapeHtml(dressOf(e.dressCode).label) + (dressOf(e.dressCode).factor < 1 ? '（' + dressOf(e.dressCode).factor * 100 + '%）' : '') : ''}</div>
           ${e.note ? `<div class="mt-hist-note">${escapeHtml(e.note)}</div>` : ''}
         </div>
         <div class="mt-hist-pts">${e.points.toLocaleString()}<span>pt</span><small>還元ポイント</small></div>

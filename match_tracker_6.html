@@ -216,7 +216,6 @@
         <select id="dressCode" style="margin-bottom:14px;">
           <option value="polo">G-SpeCポロシャツ</option>
           <option value="patch">ワッペン（獲得ポイント50%）</option>
-          <option value="dressA">ドレスAコード</option>
         </select>
 
         <div class="mt-row">
@@ -358,8 +357,7 @@
   // Share of the points granted for what was worn (rules ※7)
   const DRESS_CODES = {
     polo: { label: 'G-SpeCポロシャツ', factor: 1 },
-    patch: { label: 'ワッペン', factor: 0.5 },
-    dressA: { label: 'ドレスAコード', factor: 1 }
+    patch: { label: 'ワッペン', factor: 0.5 }
   };
   function dressOf(code) {
     return DRESS_CODES[code] || DRESS_CODES.polo;
@@ -413,7 +411,6 @@ G3クラス：アマチュア大会（64人以上）
 ※7)獲得ポイントの付与率は、着用区分に応じて次のとおりとする。
 ・G-SPeCポロシャツを着用した場合：100%
 ・G-SPeCワッペンのみを着用した場合（ベストにワッペンを取り付けた場合を含む）：50%
-・ただし、オープン戦などスポンサー表示が認められない試合（ドレスAコードの試合に限る）では、100%とする。
 
 ■ポイントの申請方法
 大会終了後、申請フォームに次の項目を入力のうえ、グループチャットに連絡すること。

@@ -51,6 +51,7 @@
     <span class="label">狙うポケット</span>
     <button data-pk="auto">自動</button>
     <div class="grid"></div>
+    <button data-pk="goal">位置を指定</button>
   </div>
   <div class="row" id="sides">
     <span class="label">手玉の捻り</span>
@@ -80,6 +81,7 @@
 
   <svg id="table" role="img" aria-label="ビリヤードテーブル。玉をドラッグして配置します"></svg>
   <p class="note" id="drawHint">台の上をなぞると補助線が引けます。端は玉・ポイント・ポケットに吸い付きます。玉を動かすには「線を引く」をもう一度押してください。</p>
+  <p class="note" id="goalHint">「目標」の印をドラッグするか、台をタップすると、的玉を運びたい位置を指定できます。その位置でちょうど止まる力加減で撞いてください。</p>
   <p class="note" id="ballHint">白＝手玉、黄＝的玉。ドラッグで配置します。ポケットはタップでも指定できます（もう一度タップで解除）。玉以外の場所をなぞると画面がスクロールします。</p>
 
   <div id="answer" aria-live="polite"></div>
@@ -274,18 +276,18 @@ function solveKickPocket(cue, obj, counts, k, pi, spin = NO_SPIN) {
 // バンク：的玉 → クッション → ポケット（手玉はゴーストボールの位置へ）
 const rotate = (v, rad) => ({x:v.x*Math.cos(rad) - v.y*Math.sin(rad), y:v.x*Math.sin(rad) + v.y*Math.cos(rad)});
 
-function solveBank(cue, obj, counts, k, pocketIndex, spin = NO_SPIN) {
+// goal を指定すると、ポケットではなく的玉をその位置まで運ぶコースを探す
+function solveBank(cue, obj, counts, k, pocketIndex, spin = NO_SPIN, goal = null) {
   const level = SPIN_LEVELS[spin.level];
   const objSpin = -spin.side * level.kick * SPIN_TRANSFER;
   const throwRad = spin.side * level.throwDeg * Math.PI / 180;
   const out = [];
   const pockets = pocketIndex == null ? [0,1,2,3,4,5] : [pocketIndex];
-  for (const n of counts) for (const seq of sequences(n)) for (const pi of pockets) {
-    const pocket = POCKETS[pi];
-    const path = solvePath(obj, pocket, seq, k, objSpin);
+  for (const n of counts) for (const seq of sequences(n)) for (const pi of goal ? [null] : pockets) {
+    const path = solvePath(obj, goal || POCKETS[pi], seq, k, objSpin);
     if (!path) continue;
     const {pts} = path;
-    if (!canEnter(pts[pts.length-2], pi)) continue;
+    if (!goal && !canEnter(pts[pts.length-2], pi)) continue;
 
     const dir = unit(sub(pts[1], obj));
     // 右捻りなら的玉は左へずれるので、その分だけ右を向けて当てる
@@ -316,6 +318,7 @@ const svg = document.getElementById("table");
 const state = {
   mode:"kick", n:0, cue:{x:64, y:88}, obj:{x:190, y:72}, pocket:null, sel:0, k:1,
   spin:{side:0, level:1},
+  useGoal:false, goal:{x:190, y:30},
   grid:true, drawing:false, extend:true, lines:[], draft:null,
 };
 let portrait = false, layer = null;
@@ -437,6 +440,8 @@ function renderLineInfo() {
   }).join("<br>");
 }
 
+const goalActive = () => state.mode === "bank" && state.useGoal;
+
 // 向かい合うポイント同士を結ぶ線
 function gridMarkup() {
   const style = `stroke="#fff" stroke-opacity=".28" stroke-width=".45"`;
@@ -453,7 +458,7 @@ function solve() {
     ? (state.pocket == null
         ? solveKick(state.cue, state.obj, counts, state.k, state.spin)
         : solveKickPocket(state.cue, state.obj, counts, state.k, state.pocket, state.spin))
-    : solveBank(state.cue, state.obj, counts, state.k, state.pocket, state.spin);
+    : solveBank(state.cue, state.obj, counts, state.k, state.pocket, state.spin, goalActive() ? state.goal : null);
   if (state.sel >= solutions.length) state.sel = 0;
 }
 
@@ -480,6 +485,13 @@ function render() {
     });
   }
   s += auxMarkup();
+  if (goalActive()) {
+    s += circle(state.goal, R + 1.2, `fill="none" stroke="#ffd36b" stroke-width=".9" stroke-dasharray="2 1.2"`);
+    s += circle(state.goal, .9, `fill="#ffd36b"`);
+    const above = state.goal.y > 14 ? -8 : 8;
+    s += text({x:state.goal.x + (portrait ? above : 0), y:state.goal.y + (portrait ? 0 : above)}, "目標", `font-size="5.5" font-weight="700" fill="#ffd36b" stroke="#063" stroke-width="1.4" paint-order="stroke"`);
+    s += circle(state.goal, 9, `class="ball" data-ball="goal" fill="transparent"`);
+  }
   s += circle(state.obj, R, `fill="#f4c020" stroke="#000" stroke-width=".3"`);
   s += circle(state.cue, R, `fill="#fff" stroke="#000" stroke-width=".3"`);
   // 指でつかみやすい当たり判定
@@ -494,7 +506,7 @@ function renderAnswer(sol) {
   const box = document.getElementById("answer");
   const list = document.getElementById("list");
   if (!sol) {
-    box.innerHTML = `<strong>このコースはありません</strong><p>クッション数や玉の位置を変えてください。${state.pocket != null ? "狙うポケットを変えるか解除すると見つかる場合があります。" : ""}</p>`;
+    box.innerHTML = `<strong>このコースはありません</strong><p>クッション数や玉の位置を変えてください。${state.pocket != null ? "狙うポケットを変えるか解除すると見つかる場合があります。" : ""}${goalActive() ? "目標位置を動かすと見つかる場合があります。" : ""}</p>`;
     list.innerHTML = "";
     return;
   }
@@ -508,6 +520,7 @@ function renderAnswer(sol) {
   if (sol.pocket != null) info += `<br>狙うポケット：${pocketNames()[sol.pocket]}`;
   if (state.mode === "kick" && sol.pocket != null)
     info += `<br>クッション後、点線の丸の位置で的玉に当てます（カット角 ${Math.round(sol.cut)}°）`;
+  if (goalActive()) info += `<br>的玉は黄色の線を通って目標位置まで進みます。`;
   if (state.mode === "bank") {
     const thick = sol.cut < 10 ? "ほぼ真っすぐ" : sol.cut < 30 ? "厚め" : sol.cut < 50 ? "半分くらい" : "薄め";
     info += `<br>手玉は点線の丸（ゴーストボール）の位置を狙います。厚み：${thick}（カット角 ${Math.round(sol.cut)}°）`;
@@ -540,7 +553,10 @@ function buildPocketButtons() {
 function syncButtons() {
   const auto = document.querySelector('[data-pk="auto"]');
   auto.textContent = state.mode === "bank" ? "自動" : "指定なし";
-  document.querySelectorAll("#pockets button").forEach(b => b.setAttribute("aria-pressed", b.dataset.pk === String(state.pocket ?? "auto")));
+  document.querySelector('[data-pk="goal"]').hidden = state.mode !== "bank";
+  const chosen = goalActive() ? "goal" : String(state.pocket ?? "auto");
+  document.querySelectorAll("#pockets button").forEach(b => b.setAttribute("aria-pressed", b.dataset.pk === chosen));
+  document.getElementById("goalHint").hidden = !goalActive();
   document.querySelectorAll("#modes button").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === state.mode));
   document.querySelectorAll("#counts button").forEach(b => b.setAttribute("aria-pressed", +b.dataset.n === state.n));
   document.querySelectorAll("#sides button").forEach(b => b.setAttribute("aria-pressed", +b.dataset.side === state.spin.side));
@@ -560,7 +576,11 @@ document.addEventListener("click", ev => {
   if (!b) return;
   if (b.dataset.mode) { state.mode = b.dataset.mode; state.sel = 0; }
   else if (b.dataset.n) { state.n = +b.dataset.n; state.sel = 0; }
-  else if (b.dataset.pk) { state.pocket = b.dataset.pk === "auto" ? null : +b.dataset.pk; state.sel = 0; }
+  else if (b.dataset.pk) {
+    state.useGoal = b.dataset.pk === "goal";
+    state.pocket = b.dataset.pk === "auto" || state.useGoal ? null : +b.dataset.pk;
+    state.sel = 0;
+  }
   else if (b.dataset.side) { state.spin.side = +b.dataset.side; state.sel = 0; }
   else if (b.dataset.level) { state.spin.level = +b.dataset.level; state.sel = 0; }
   else if (b.dataset.grid) state.grid = !!+b.dataset.grid;
@@ -583,15 +603,23 @@ svg.addEventListener("touchstart", ev => {
 
 // ポケットはタップで指定（スクロールの指では反応しない）
 svg.addEventListener("click", ev => {
+  if (grabbed || state.drawing) return;   // 玉を動かした後のクリックは無視する
   const pocket = ev.target.dataset.pocket;
-  if (pocket == null || state.drawing) return;
-  state.pocket = state.pocket === +pocket ? null : +pocket;
+  if (pocket != null) {
+    state.pocket = state.pocket === +pocket ? null : +pocket;
+    state.useGoal = false;
+  } else if (goalActive()) {
+    const p = toTable(ev);
+    if (p.x < 0 || p.x > W || p.y < 0 || p.y > H) return;
+    state.goal = {x:Math.max(MIN_X, Math.min(MAX_X, p.x)), y:Math.max(MIN_Y, Math.min(MAX_Y, p.y))};
+  } else return;
   state.sel = 0; syncButtons(); render();
 });
 
-let drag = null;
+let drag = null, grabbed = false;
 svg.addEventListener("pointerdown", ev => {
   const ball = ev.target.dataset.ball;
+  grabbed = !!ball;
   if (state.drawing) {
     const p = auxPoint(ev);
     state.draft = [p, p];
@@ -609,7 +637,7 @@ svg.addEventListener("pointermove", ev => {
   p.x = Math.max(MIN_X, Math.min(MAX_X, p.x));
   p.y = Math.max(MIN_Y, Math.min(MAX_Y, p.y));
   const other = state[drag === "cue" ? "obj" : "cue"];
-  if (len(sub(p, other)) < 2*R) return;  // 玉は重ならない
+  if (drag !== "goal" && len(sub(p, other)) < 2*R) return;  // 玉は重ならない
   state[drag] = p; state.sel = 0; render();
 });
 for (const t of ["pointerup","pointercancel"]) svg.addEventListener(t, ev => {

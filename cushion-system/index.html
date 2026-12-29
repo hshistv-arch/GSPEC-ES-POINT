@@ -18,9 +18,9 @@
   svg { width:100%; max-height:74vh; touch-action:pan-y pinch-zoom; -webkit-touch-callout:none; user-select:none; display:block; }
   svg text { pointer-events:none; }
   .ball, .pocket { cursor:pointer; }
+  svg#tip { width:132px; height:132px; flex:none; touch-action:none; cursor:crosshair; }
+  .tipside { display:flex; flex-direction:column; gap:8px; align-items:flex-start; font-size:14px; }
   svg.drawing { touch-action:pinch-zoom; }
-  #pockets .grid { display:grid; grid-template-columns:repeat(3, auto); gap:6px; }
-  #pockets .grid.portrait { grid-template-columns:repeat(2, auto); }
   #answer { background:#1d2a22; border:1px solid #33473a; border-radius:10px; padding:12px; }
   #answer strong { font-size:19px; color:#ffd36b; display:block; margin:2px 0 6px; line-height:1.5; }
   #answer p { font-size:13px; color:#b9c9be; line-height:1.6; }
@@ -47,26 +47,20 @@
     <button data-n="3">3</button>
   </div>
 
-  <div class="row" id="pockets">
-    <span class="label" id="destLabel">狙うポケット</span>
-    <button data-pk="auto">自動</button>
-    <div class="grid"></div>
-    <button data-pk="rail">クッションを指定</button>
-    <button data-pk="place">場所を指定</button>
+  <div class="row" id="dest">
+    <span class="label">到達点</span>
+    <button data-dest="pocket">ポケットを指定</button>
+    <button data-dest="place">場所を指定</button>
   </div>
-  <div class="row" id="sides">
-    <span class="label">手玉の捻り</span>
-    <button data-side="-1">左捻り</button>
-    <button data-side="0">なし</button>
-    <button data-side="1">右捻り</button>
+  <div class="row">
+    <span class="label">手玉の撞点</span>
+    <svg id="tip" viewBox="-1.08 -1.08 2.16 2.16" role="img" aria-label="手玉の撞点。なぞるか矢印キーで指定します" tabindex="0"></svg>
+    <div class="tipside">
+      <output id="tipOut"></output>
+      <button data-tip="center">中心に戻す</button>
+    </div>
   </div>
-  <div class="row" id="levels">
-    <span class="label">捻りの強さ</span>
-    <button data-level="0">弱</button>
-    <button data-level="1">中</button>
-    <button data-level="2">強</button>
-  </div>
-
+  <p class="note">手玉の絵をタップまたはなぞって撞点を決めます。左右が捻りです。点線の円より外はミスキューしやすいので指定できません。上下（押し・引き）は狙い所の計算に含めません。</p>
   <div class="row" id="grid">
     <span class="label">ポイント線</span>
     <button data-grid="1">表示</button>
@@ -82,8 +76,8 @@
 
   <svg id="table" role="img" aria-label="ビリヤードテーブル。玉をドラッグして配置します"></svg>
   <p class="note" id="drawHint">台の上をなぞると補助線が引けます。端は玉・ポイント・ポケットに吸い付きます。玉を動かすには「線を引く」をもう一度押してください。</p>
-  <p class="note" id="goalHint">「目標」の印をドラッグするか、台やポイントをタップすると、的玉の到達点を指定できます。ポイントの近くでは吸い付きます。到達点まで届く力加減で撞いてください。</p>
-  <p class="note" id="ballHint">白＝手玉、黄＝的玉。ドラッグで配置します。ポケットはタップでも指定できます（もう一度タップで解除）。玉以外の場所をなぞると画面がスクロールします。</p>
+  <p class="note" id="goalHint">「目標」の印をドラッグするか、台をタップすると、的玉の到達点を指定できます。クッションの近くや木枠のポイントをタップするとクッション上に置かれます。ポイントの近くでは吸い付きます。到達点まで届く力加減で撞いてください。</p>
+  <p class="note" id="ballHint">白＝手玉、黄＝的玉。ドラッグで配置します。<span id="pocketPick">狙うポケットは台のポケットを直接タップして指定します（もう一度タップで解除。指定しない間は自動）。</span>玉以外の場所をなぞると画面がスクロールします。</p>
 
   <div id="answer" aria-live="polite"></div>
   <div id="list"></div>
@@ -129,13 +123,10 @@ function segDist(p, a, b) {
   return Math.hypot(p.x - a.x - d.x*t, p.y - a.y - d.y*t);
 }
 
-// 捻りの強さ（撞点の中心からのずれ）。
-// kick: クッションに直角に入ったときの曲がり具合（角度のtan） / throwDeg: 当てた的玉がずれる角度
-const SPIN_LEVELS = [
-  {name:"弱", offset:"半径の1/6", kick:0.18, throwDeg:1},
-  {name:"中", offset:"半径の1/3", kick:0.36, throwDeg:2},
-  {name:"強", offset:"半径の1/2", kick:0.54, throwDeg:3},
-];
+// 撞点の左右のずれ（玉の半径を1とする。右が正）に比例させた目安の値
+const TIP_MAX = 0.5;              // これより外はミスキューしやすい
+const KICK_PER_OFFSET = 1.08;     // クッションに直角に入ったときの曲がり（角度のtan）
+const THROW_DEG_PER_OFFSET = 6;   // 当てた的玉がずれる角度
 const SPIN_DECAY = 0.5;     // クッションに入るたびに捻りが残る割合
 const SPIN_TRANSFER = 0.3;  // 的玉に移る逆回転の割合
 const NORMALS = {T:{x:0,y:1}, B:{x:0,y:-1}, L:{x:1,y:0}, Rt:{x:-1,y:0}};  // 台の内向き
@@ -198,10 +189,10 @@ function sequences(n) {
 }
 
 // 空クッション：手玉 → クッション → 的玉
-// spin = {side: -1（左）/0/1（右）, level}
-const NO_SPIN = {side:0, level:1};
+// spin = 撞点 {x: 左右, y: 上下}。計算に使うのは左右だけ
+const NO_SPIN = {x:0, y:0};
 function solveKick(cue, obj, counts, k, spin = NO_SPIN) {
-  const kick = spin.side * SPIN_LEVELS[spin.level].kick;
+  const kick = spin.x * KICK_PER_OFFSET;
   const out = [];
   for (const n of counts) for (const seq of sequences(n)) {
     const path = solvePath(cue, obj, seq, k, kick);
@@ -246,11 +237,11 @@ function canEnter(last, pi) {
 function solveKickPocket(cue, obj, counts, k, pi, spin = NO_SPIN) {
   const out = [];
   if (!canEnter(obj, pi)) return out;
-  const level = SPIN_LEVELS[spin.level], kick = spin.side * level.kick;
+  const kick = spin.x * KICK_PER_OFFSET;
   const dir = unit(sub(POCKETS[pi], obj));
   for (const n of counts) {
     // 捻りはクッションで弱まるので、当てた時のずれも小さくなる
-    const center = rotate(dir, spin.side * level.throwDeg * SPIN_DECAY**n * Math.PI / 180);
+    const center = rotate(dir, spin.x * THROW_DEG_PER_OFFSET * SPIN_DECAY**n * Math.PI / 180);
     const ghost = {x:obj.x - center.x*2*R, y:obj.y - center.y*2*R};
     if (ghost.x < MIN_X-0.3 || ghost.x > MAX_X+0.3 || ghost.y < MIN_Y-0.3 || ghost.y > MAX_Y+0.3) continue;
     for (const seq of sequences(n)) {
@@ -279,9 +270,8 @@ const rotate = (v, rad) => ({x:v.x*Math.cos(rad) - v.y*Math.sin(rad), y:v.x*Math
 
 // goal を指定すると、ポケットではなく的玉をその位置まで運ぶコースを探す
 function solveBank(cue, obj, counts, k, pocketIndex, spin = NO_SPIN, goal = null) {
-  const level = SPIN_LEVELS[spin.level];
-  const objSpin = -spin.side * level.kick * SPIN_TRANSFER;
-  const throwRad = spin.side * level.throwDeg * Math.PI / 180;
+  const objSpin = -spin.x * KICK_PER_OFFSET * SPIN_TRANSFER;
+  const throwRad = spin.x * THROW_DEG_PER_OFFSET * Math.PI / 180;
   const out = [];
   const pockets = pocketIndex == null ? [0,1,2,3,4,5] : [pocketIndex];
   for (const n of counts) for (const seq of sequences(n)) for (const pi of goal ? [null] : pockets) {
@@ -319,9 +309,9 @@ function solveBank(cue, obj, counts, k, pocketIndex, spin = NO_SPIN, goal = null
 const svg = document.getElementById("table");
 const state = {
   mode:"kick", n:0, cue:{x:64, y:88}, obj:{x:190, y:72}, pocket:null, sel:0, k:1,
-  spin:{side:0, level:1},
-  goalType:null,               // null=ポケット / "rail"=クッション / "place"=場所
-  place:{x:DIAMOND*6, y:DIAMOND}, railGoal:{rail:"T", x:DIAMOND*6, y:MIN_Y},
+  spin:{x:0, y:0},
+  dest:"pocket",               // バンクの到達点："pocket" / "place"
+  goal:{x:DIAMOND*6, y:DIAMOND},   // クッション上の目標には rail が付く
   grid:true, drawing:false, extend:true, lines:[], draft:null,
 };
 let portrait = false, layer = null;
@@ -443,38 +433,35 @@ function renderLineInfo() {
   }).join("<br>");
 }
 
-const goalActive = () => state.mode === "bank" && state.goalType !== null;
-const currentGoal = () => state.goalType === "rail" ? state.railGoal : state.place;
+const goalActive = () => state.mode === "bank" && state.dest === "place";
 
 const GOAL_SNAP = 3;   // この距離(cm)以内ならポイントに吸い付く
 const snapTo = (v, step) => Math.abs(v - Math.round(v/step)*step) < GOAL_SNAP ? Math.round(v/step)*step : v;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
-// 指した場所を目標にする。クッション指定は一番近いクッションに寄せる
+const RAIL_SNAP = 7;   // クッションからこの距離(cm)以内を指すと、クッション上の目標になる
+
+// 指した場所を目標にする
 function setGoal(p) {
   const x = clamp(p.x, MIN_X, MAX_X), y = clamp(p.y, MIN_Y, MAX_Y);
-  if (state.goalType === "place") {
-    state.place = {x:clamp(snapTo(x, DIAMOND), MIN_X, MAX_X), y:clamp(snapTo(y, DIAMOND), MIN_Y, MAX_Y)};
-    return;
-  }
   const dist = {T:Math.abs(p.y), B:Math.abs(H - p.y), L:Math.abs(p.x), Rt:Math.abs(W - p.x)};
   const rail = Object.keys(dist).sort((a,b) => dist[a] - dist[b])[0];
-  if (rail === "T" || rail === "B") {
+  if (dist[rail] > RAIL_SNAP && p.x > 0 && p.x < W && p.y > 0 && p.y < H) {
+    state.goal = {x:clamp(snapTo(x, DIAMOND), MIN_X, MAX_X), y:clamp(snapTo(y, DIAMOND), MIN_Y, MAX_Y)};
+  } else if (rail === "T" || rail === "B") {
     let v = clamp(snapTo(x, DIAMOND/2), CORNER_GAP, W - CORNER_GAP);   // ポケット口は避ける
     if (Math.abs(v - W/2) < SIDE_GAP) v = W/2 + (p.x < W/2 ? -SIDE_GAP : SIDE_GAP);
-    state.railGoal = {rail, x:v, y:RAILS[rail].at};
+    state.goal = {rail, x:v, y:RAILS[rail].at};
   } else {
-    state.railGoal = {rail, x:RAILS[rail].at, y:clamp(snapTo(y, DIAMOND/2), CORNER_GAP, H - CORNER_GAP)};
+    state.goal = {rail, x:RAILS[rail].at, y:clamp(snapTo(y, DIAMOND/2), CORNER_GAP, H - CORNER_GAP)};
   }
 }
 
 // 到達点の説明
 function goalText() {
-  if (state.goalType === "rail") {
-    const g = state.railGoal;
-    return `${NAMES()[g.rail]}：${diamondText(g.rail, cushionPoint(g.rail, g))}`;
-  }
-  return `${diamondText("T", state.place)}・${diamondText("L", state.place)}`;
+  const g = state.goal;
+  if (g.rail) return `${NAMES()[g.rail]}：${diamondText(g.rail, cushionPoint(g.rail, g))}`;
+  return `${diamondText("T", g)}・${diamondText("L", g)}`;
 }
 
 // 向かい合うポイント同士を結ぶ線
@@ -493,7 +480,7 @@ function solve() {
     ? (state.pocket == null
         ? solveKick(state.cue, state.obj, counts, state.k, state.spin)
         : solveKickPocket(state.cue, state.obj, counts, state.k, state.pocket, state.spin))
-    : solveBank(state.cue, state.obj, counts, state.k, state.pocket, state.spin, goalActive() ? currentGoal() : null);
+    : solveBank(state.cue, state.obj, counts, state.k, state.pocket, state.spin, goalActive() ? state.goal : null);
   if (state.sel >= solutions.length) state.sel = 0;
 }
 
@@ -521,10 +508,10 @@ function render() {
   }
   s += auxMarkup();
   if (goalActive()) {
-    const g = currentGoal();
+    const g = state.goal;
     s += circle(g, R + 1.2, `fill="none" stroke="#ffd36b" stroke-width=".9" stroke-dasharray="2 1.2"`);
     s += circle(g, .9, `fill="#ffd36b"`);
-    if (state.goalType === "rail") s += circle(cushionPoint(g.rail, g), 2.2, `fill="#ffd36b" stroke="#000" stroke-width=".4"`);
+    if (g.rail) s += circle(cushionPoint(g.rail, g), 2.2, `fill="#ffd36b" stroke="#000" stroke-width=".4"`);
     // 文字は台の内側に出す
     const q = view(g), mid = view({x:W/2, y:H/2});
     s += `<text x="${q.x}" y="${q.y + (q.y < mid.y ? 9 : -9)}" text-anchor="middle" dominant-baseline="central" font-size="5.5" font-weight="700" fill="#ffd36b" stroke="#063" stroke-width="1.4" paint-order="stroke">目標</text>`;
@@ -532,6 +519,11 @@ function render() {
   }
   s += circle(state.obj, R, `fill="#f4c020" stroke="#000" stroke-width=".3"`);
   s += circle(state.cue, R, `fill="#fff" stroke="#000" stroke-width=".3"`);
+  POCKETS.forEach((p, i) => {
+    if (state.mode === "bank" && !goalActive() && state.pocket == null)
+      s += circle(p, 8, `fill="none" stroke="#ffd36b" stroke-width=".8" stroke-dasharray="2 1.5"`);
+    s += circle(p, 11, `class="pocket" data-pocket="${i}" fill="transparent"`);
+  });
   // 指でつかみやすい当たり判定
   s += circle(state.obj, 9, `class="ball" data-ball="obj" fill="transparent"`);
   s += circle(state.cue, 9, `class="ball" data-ball="cue" fill="transparent"`);
@@ -555,7 +547,7 @@ function renderAnswer(sol) {
     return `${"①②③"[i]} ${names[key]}：${diamondText(key, cushionPoint(key, h))}`;
   });
   let info = `赤い丸がクッションに当たる位置です。走行距離 約${Math.round(sol.length)}cm。`;
-  if (sol.pocket != null) info += `<br>狙うポケット：${pocketNames()[sol.pocket]}`;
+  if (sol.pocket != null) info += `<br>狙うポケット：${pocketNames()[sol.pocket]}${state.pocket == null ? "（自動）" : ""}`;
   if (state.mode === "kick" && sol.pocket != null)
     info += `<br>クッション後、点線の丸の位置で的玉に当てます（カット角 ${Math.round(sol.cut)}°）`;
   if (goalActive()) info += `<br>到達点：${goalText()}`;
@@ -563,10 +555,7 @@ function renderAnswer(sol) {
     const thick = sol.cut < 10 ? "ほぼ真っすぐ" : sol.cut < 30 ? "厚め" : sol.cut < 50 ? "半分くらい" : "薄め";
     info += `<br>手玉は点線の丸（ゴーストボール）の位置を狙います。厚み：${thick}（カット角 ${Math.round(sol.cut)}°）`;
   }
-  if (state.spin.side) {
-    const side = state.spin.side > 0 ? "右" : "左", lv = SPIN_LEVELS[state.spin.level];
-    info += `<br>撞点：手玉の中心から${side}へ${lv.offset}（${side}捻り・${lv.name}）。`;
-  }
+  if (state.spin.x || state.spin.y) info += `<br>撞点：${tipText()}`;
   if (sol.minAngle < 20) info += `<br>⚠ クッションへの角度が浅く、ずれやすいコースです。`;
   box.innerHTML = `<p>${state.sel === 0 ? "おすすめの狙い所" : `候補${state.sel+1}`}</p><strong>${steps.join("<br>")}</strong><p>${info}</p>`;
 
@@ -575,32 +564,59 @@ function renderAnswer(sol) {
   ).join("");
 }
 
-// ボタンは画面に見えているテーブルと同じ並びにする
+// 画面上の向きでのポケット名
 function pocketNames() {
   return portrait
     ? ["右上","右中央","右下","左上","左中央","左下"]
     : ["左上","上中央","右上","左下","下中央","右下"];
 }
-function buildPocketButtons() {
-  const grid = document.querySelector("#pockets .grid"), names = pocketNames();
-  grid.classList.toggle("portrait", portrait);
-  grid.innerHTML = (portrait ? [3,0,4,1,5,2] : [0,1,2,3,4,5])
-    .map(i => `<button data-pk="${i}">${names[i]}</button>`).join("");
+
+const tip = document.getElementById("tip");
+function tipText() {
+  const {x, y} = state.spin, parts = [];
+  if (x) parts.push(`${x > 0 ? "右" : "左"}捻り（半径の${Math.abs(x).toFixed(2)}）`);
+  if (y) parts.push(`${y > 0 ? "上" : "下"}（半径の${Math.abs(y).toFixed(2)}）`);
+  return parts.join("・") || "中心（捻りなし）";
 }
+function renderTip() {
+  const {x, y} = state.spin;
+  tip.innerHTML = `<circle r="1" fill="#f7f5ee" stroke="#8da294" stroke-width=".03"/>
+    <circle r="${TIP_MAX}" fill="none" stroke="#777" stroke-width=".02" stroke-dasharray=".07 .05"/>
+    <path d="M-1 0H1M0 -1V1" stroke="#999" stroke-width=".015"/>
+    <circle cx="${x}" cy="${-y}" r=".13" fill="#e0372a" stroke="#fff" stroke-width=".025"/>`;
+  document.getElementById("tipOut").textContent = tipText();
+}
+// 0.05刻みにして、外周を超えないようにする
+function setTip(x, y) {
+  const l = Math.hypot(x, y);
+  if (l > TIP_MAX) { x *= TIP_MAX / l; y *= TIP_MAX / l; }
+  const step = v => Math.trunc(Math.round(v * 2000) / 100) / 20 || 0;
+  state.spin = {x:step(x), y:step(y)};
+  state.sel = 0; renderTip(); render();
+}
+let tipping = false;
+const tipFrom = ev => {
+  const q = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(tip.getScreenCTM().inverse());
+  setTip(q.x, -q.y);
+};
+tip.addEventListener("pointerdown", ev => { tipping = true; tip.setPointerCapture(ev.pointerId); tipFrom(ev); });
+tip.addEventListener("pointermove", ev => { if (tipping) tipFrom(ev); });
+for (const t of ["pointerup","pointercancel"]) tip.addEventListener(t, () => tipping = false);
+tip.addEventListener("keydown", ev => {
+  const d = {ArrowLeft:[-.05,0], ArrowRight:[.05,0], ArrowUp:[0,.05], ArrowDown:[0,-.05]}[ev.key];
+  if (!d) return;
+  ev.preventDefault();
+  setTip(state.spin.x + d[0], state.spin.y + d[1]);
+});
 
 function syncButtons() {
-  const auto = document.querySelector('[data-pk="auto"]');
-  auto.textContent = state.mode === "bank" ? "自動" : "指定なし";
-  for (const k of ["rail","place"]) document.querySelector(`[data-pk="${k}"]`).hidden = state.mode !== "bank";
-  document.getElementById("destLabel").textContent = state.mode === "bank" ? "到達点" : "狙うポケット";
-  const chosen = goalActive() ? state.goalType : String(state.pocket ?? "auto");
-  document.querySelectorAll("#pockets button").forEach(b => b.setAttribute("aria-pressed", b.dataset.pk === chosen));
-  document.getElementById("goalHint").hidden = !goalActive();
   document.querySelectorAll("#modes button").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === state.mode));
   document.querySelectorAll("#counts button").forEach(b => b.setAttribute("aria-pressed", +b.dataset.n === state.n));
-  document.querySelectorAll("#sides button").forEach(b => b.setAttribute("aria-pressed", +b.dataset.side === state.spin.side));
-  document.querySelectorAll("#levels button").forEach(b => b.setAttribute("aria-pressed", +b.dataset.level === state.spin.level));
-  document.getElementById("levels").hidden = !state.spin.side;
+  document.getElementById("dest").hidden = state.mode !== "bank";
+  document.querySelectorAll("#dest button").forEach(b => b.setAttribute("aria-pressed", b.dataset.dest === state.dest));
+  document.getElementById("goalHint").hidden = !goalActive();
+  document.getElementById("pocketPick").hidden = goalActive();
+  renderTip();
   document.querySelectorAll("#grid button").forEach(b => b.setAttribute("aria-pressed", !!+b.dataset.grid === state.grid));
   document.querySelector('[data-aux="draw"]').setAttribute("aria-pressed", state.drawing);
   document.querySelector('[data-aux="extend"]').setAttribute("aria-pressed", state.extend);
@@ -615,13 +631,12 @@ document.addEventListener("click", ev => {
   if (!b) return;
   if (b.dataset.mode) { state.mode = b.dataset.mode; state.sel = 0; }
   else if (b.dataset.n) { state.n = +b.dataset.n; state.sel = 0; }
-  else if (b.dataset.pk) {
-    state.goalType = b.dataset.pk === "rail" || b.dataset.pk === "place" ? b.dataset.pk : null;
-    state.pocket = b.dataset.pk === "auto" || state.goalType ? null : +b.dataset.pk;
+  else if (b.dataset.dest) {
+    state.dest = b.dataset.dest;
+    if (state.dest === "place") state.pocket = null;
     state.sel = 0;
   }
-  else if (b.dataset.side) { state.spin.side = +b.dataset.side; state.sel = 0; }
-  else if (b.dataset.level) { state.spin.level = +b.dataset.level; state.sel = 0; }
+  else if (b.dataset.tip) { state.spin = {x:0, y:0}; state.sel = 0; }
   else if (b.dataset.grid) state.grid = !!+b.dataset.grid;
   else if (b.dataset.aux === "draw") state.drawing = !state.drawing;
   else if (b.dataset.aux === "extend") state.extend = !state.extend;
@@ -646,7 +661,7 @@ svg.addEventListener("click", ev => {
   const pocket = ev.target.dataset.pocket;
   if (pocket != null) {
     state.pocket = state.pocket === +pocket ? null : +pocket;
-    state.goalType = null;
+    state.dest = "pocket";
   } else if (goalActive()) {
     const p = toTable(ev);
     if (p.x < -M || p.x > W+M || p.y < -M || p.y > H+M) return;   // 木枠のポイントもタップできる
@@ -689,8 +704,8 @@ for (const t of ["pointerup","pointercancel"]) svg.addEventListener(t, ev => {
   syncButtons(); render();
 });
 
-window.addEventListener("resize", () => { setupView(); buildPocketButtons(); syncButtons(); render(); });
-setupView(); buildPocketButtons(); syncButtons(); render();
+window.addEventListener("resize", () => { setupView(); syncButtons(); render(); });
+setupView(); syncButtons(); render();
 </script>
 </body>
 </html>
